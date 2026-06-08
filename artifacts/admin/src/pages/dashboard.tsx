@@ -8,10 +8,15 @@ import { SectionCard } from "@/components/premium/SectionCard";
 import { StatusPill } from "@/components/premium/StatusPill";
 import { EmptyState } from "@/components/premium/EmptyState";
 import {
+  AreaChart, Area, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip,
+  ResponsiveContainer,
+} from "recharts";
+import {
   Users, Coins as CoinsIcon, ArrowLeftRight, ShieldCheck, ArrowDownToLine,
   ArrowUpFromLine, Landmark, ListChecks, TrendingUp, Activity, Wallet,
   Bitcoin, Banknote, CheckCircle2, AlertCircle, ServerCog, Database,
-  KeyRound, Inbox, ArrowUpRight, Sparkles, Gauge,
+  KeyRound, Inbox, ArrowUpRight, Sparkles, Gauge, RefreshCw,
+  BarChart2, UserPlus, Clock,
 } from "lucide-react";
 
 type Stats = {
@@ -22,11 +27,19 @@ type Stats = {
   openFuturesPositions: number; futures24hVolume: number;
 };
 
-type SystemHealth = {
-  futuresEngine?: { running?: boolean; status?: string; last?: string };
-  sweeper?: { running?: boolean; status?: string };
-  vault?: { passwordSet?: boolean; mnemonicConfigured?: boolean };
-  matching?: { enabled?: boolean; running?: boolean; ordersMatched?: number };
+type VolumePoint = { date: string; label: string; spotVolume: number; tradeCount: number };
+type GrowthPoint = { date: string; label: string; signups: number };
+
+type ActivityFeed = {
+  trades: Array<{
+    id: number; symbol: string; price: number; qty: number;
+    side: string; created_at: string; user_email?: string;
+  }>;
+  orders: Array<{
+    id: number; currency: string; pair: string; side: string;
+    type: string; price: number; amount: number; status: string;
+    created_at: string; user_email?: string;
+  }>;
 };
 
 type RecentUser = {
@@ -63,6 +76,21 @@ function timeAgo(iso?: string): string {
   return `${days}d ago`;
 }
 
+// Custom tooltip for recharts
+function ChartTooltip({ active, payload, label, prefix = "" }: any) {
+  if (!active || !payload?.length) return null;
+  return (
+    <div className="bg-card border border-border rounded-lg px-3 py-2 shadow-xl text-xs">
+      <p className="text-muted-foreground mb-1">{label}</p>
+      {payload.map((p: any, i: number) => (
+        <p key={i} className="font-semibold tabular-nums" style={{ color: p.color }}>
+          {p.name}: {prefix}{typeof p.value === "number" ? fmt(p.value, { compact: true }) : p.value}
+        </p>
+      ))}
+    </div>
+  );
+}
+
 export default function DashboardPage() {
   const { user } = useAuth();
 
@@ -90,6 +118,23 @@ export default function DashboardPage() {
     refetchInterval: 60000,
   });
 
+  const volumeHistory = useQuery<VolumePoint[]>({
+    queryKey: ["/admin/stats/volume-history"],
+    queryFn: () => get<VolumePoint[]>("/admin/stats/volume-history"),
+    refetchInterval: 60000,
+  });
+
+  const userGrowth = useQuery<GrowthPoint[]>({
+    queryKey: ["/admin/stats/user-growth"],
+    queryFn: () => get<GrowthPoint[]>("/admin/stats/user-growth"),
+    refetchInterval: 60000,
+  });
+
+  const activityFeed = useQuery<ActivityFeed>({
+    queryKey: ["/admin/stats/activity"],
+    queryFn: () => get<ActivityFeed>("/admin/stats/activity"),
+    refetchInterval: 20000,
+  });
 
   const recentUsers = useQuery<RecentUser[]>({
     queryKey: ["/admin/users", "recent"],
@@ -140,6 +185,36 @@ export default function DashboardPage() {
   const today = new Date().toLocaleDateString("en-IN", {
     weekday: "long", day: "numeric", month: "long", year: "numeric",
   });
+
+  // Derived chart stats
+  const volData = volumeHistory.data ?? [];
+  const growthData = userGrowth.data ?? [];
+  const totalVol7d = volData.reduce((s, p) => s + p.spotVolume, 0);
+  const totalTrades7d = volData.reduce((s, p) => s + p.tradeCount, 0);
+  const totalSignups30d = growthData.reduce((s, p) => s + p.signups, 0);
+
+  // Latest 14 days for user growth chart
+  const growthLast14 = growthData.slice(-14);
+
+  // Combined activity events (trades + orders) sorted by time
+  const activityItems = [
+    ...(activityFeed.data?.trades ?? []).map((t) => ({
+      id: `t-${t.id}`, type: "trade" as const,
+      label: `${t.side?.toUpperCase()} ${t.symbol}`,
+      sub: `${fmt(t.qty, { compact: true })} @ ${fmt(t.price, { compact: true })}`,
+      user: t.user_email ?? "—",
+      ts: t.created_at,
+      positive: t.side === "buy",
+    })),
+    ...(activityFeed.data?.orders ?? []).map((o) => ({
+      id: `o-${o.id}`, type: "order" as const,
+      label: `${o.side?.toUpperCase()} ${o.currency}/${o.pair}`,
+      sub: `${o.type} · ${fmt(o.amount, { compact: true })} · ${o.status}`,
+      user: o.user_email ?? "—",
+      ts: o.created_at,
+      positive: o.side === "buy",
+    })),
+  ].sort((a, b) => new Date(b.ts).getTime() - new Date(a.ts).getTime()).slice(0, 10);
 
   return (
     <div className="space-y-6 max-w-[1400px]">
@@ -192,6 +267,88 @@ export default function DashboardPage() {
           loading={isLoading}
           hint="Across all queues"
         />
+      </div>
+
+      {/* ── Charts row ── */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {/* 7-day Spot Volume */}
+        <SectionCard
+          title="7-Day Spot Volume"
+          description={`${fmt(totalTrades7d, { compact: true })} trades · $${fmt(totalVol7d, { compact: true })} total`}
+          icon={BarChart2}
+          actions={
+            volumeHistory.isFetching
+              ? <RefreshCw className="w-3 h-3 text-muted-foreground animate-spin" />
+              : <span className="text-[10px] text-muted-foreground">auto-refresh 1min</span>
+          }
+        >
+          {volumeHistory.isLoading ? (
+            <div className="h-44 flex items-center justify-center text-muted-foreground text-sm">Loading chart…</div>
+          ) : volData.length === 0 ? (
+            <div className="h-44 flex items-center justify-center text-muted-foreground text-xs">
+              No trade data in the last 7 days
+            </div>
+          ) : (
+            <div className="h-44 -mx-1">
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={volData} margin={{ top: 4, right: 8, left: -20, bottom: 0 }}>
+                  <defs>
+                    <linearGradient id="volGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#f59e0b" stopOpacity={0.25} />
+                      <stop offset="95%" stopColor="#f59e0b" stopOpacity={0} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid strokeDasharray="3 3" stroke="hsl(222 16% 18%)" vertical={false} />
+                  <XAxis dataKey="label" tick={{ fontSize: 10, fill: "hsl(220 9% 46%)" }} axisLine={false} tickLine={false} interval={0} />
+                  <YAxis tick={{ fontSize: 10, fill: "hsl(220 9% 46%)" }} axisLine={false} tickLine={false} tickFormatter={(v) => fmt(v, { compact: true })} />
+                  <Tooltip content={<ChartTooltip prefix="$" />} />
+                  <Area
+                    type="monotone"
+                    dataKey="spotVolume"
+                    name="Volume"
+                    stroke="#f59e0b"
+                    strokeWidth={2}
+                    fill="url(#volGrad)"
+                    dot={false}
+                    activeDot={{ r: 4, fill: "#f59e0b", strokeWidth: 0 }}
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </SectionCard>
+
+        {/* 14-day User Growth */}
+        <SectionCard
+          title="User Growth (14 Days)"
+          description={`${fmt(totalSignups30d, { compact: true })} new users in 30 days`}
+          icon={UserPlus}
+          actions={
+            userGrowth.isFetching
+              ? <RefreshCw className="w-3 h-3 text-muted-foreground animate-spin" />
+              : <span className="text-[10px] text-muted-foreground">auto-refresh 1min</span>
+          }
+        >
+          {userGrowth.isLoading ? (
+            <div className="h-44 flex items-center justify-center text-muted-foreground text-sm">Loading chart…</div>
+          ) : growthLast14.length === 0 ? (
+            <div className="h-44 flex items-center justify-center text-muted-foreground text-xs">
+              No signup data yet
+            </div>
+          ) : (
+            <div className="h-44 -mx-1">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={growthLast14} margin={{ top: 4, right: 8, left: -20, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="hsl(222 16% 18%)" vertical={false} />
+                  <XAxis dataKey="label" tick={{ fontSize: 10, fill: "hsl(220 9% 46%)" }} axisLine={false} tickLine={false} interval={1} />
+                  <YAxis tick={{ fontSize: 10, fill: "hsl(220 9% 46%)" }} axisLine={false} tickLine={false} allowDecimals={false} />
+                  <Tooltip content={<ChartTooltip />} />
+                  <Bar dataKey="signups" name="Signups" fill="#10b981" radius={[3, 3, 0, 0]} maxBarSize={24} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </SectionCard>
       </div>
 
       {/* Pending approvals breakdown */}
@@ -275,8 +432,51 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* Recent activity */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      {/* Activity Feed + Recent Users + Withdrawals */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        {/* Live Activity Feed */}
+        <SectionCard
+          title="Live Activity"
+          description="Recent trades & orders"
+          icon={Clock}
+          padded={false}
+          actions={
+            activityFeed.isFetching
+              ? <RefreshCw className="w-3 h-3 text-muted-foreground animate-spin" />
+              : <span className="text-[10px] text-muted-foreground">refresh 20s</span>
+          }
+        >
+          {activityFeed.isLoading ? (
+            <div className="p-6 text-center text-muted-foreground text-sm">Loading…</div>
+          ) : activityItems.length === 0 ? (
+            <EmptyState icon={Activity} title="No recent activity" description="Trades & orders will appear here." />
+          ) : (
+            <ul className="divide-y divide-border/60">
+              {activityItems.map((item) => (
+                <li key={item.id} className="flex items-center gap-3 px-4 py-2.5">
+                  <div
+                    className={`w-7 h-7 rounded flex items-center justify-center shrink-0 text-[10px] font-bold ${
+                      item.positive
+                        ? "bg-emerald-500/10 border border-emerald-500/25 text-emerald-400"
+                        : "bg-rose-500/10 border border-rose-500/25 text-rose-400"
+                    }`}
+                  >
+                    {item.type === "trade" ? "T" : "O"}
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="text-[11px] font-semibold truncate">{item.label}</div>
+                    <div className="text-[10px] text-muted-foreground truncate">{item.sub}</div>
+                  </div>
+                  <div className="text-[10px] text-muted-foreground tabular-nums shrink-0">
+                    {timeAgo(item.ts)}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </SectionCard>
+
+        {/* Recent Users */}
         <SectionCard
           title="Recent Users"
           description="Latest signups"
@@ -319,9 +519,10 @@ export default function DashboardPage() {
           )}
         </SectionCard>
 
+        {/* Pending INR Withdrawals */}
         <SectionCard
-          title="Pending INR Withdrawals"
-          description="Waiting for processing"
+          title="Pending Withdrawals"
+          description="INR · waiting for processing"
           icon={ArrowUpFromLine}
           actions={
             <Link href="/inr-withdrawals">

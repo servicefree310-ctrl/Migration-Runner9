@@ -113,6 +113,93 @@ router.get("/admin/stats", supportPlus, async (_req, res): Promise<void> => {
   });
 });
 
+// ─── Admin: 7-day volume history (spot trades) ────────────────────────────────
+router.get("/admin/stats/volume-history", supportPlus, async (_req, res): Promise<void> => {
+  const rows = await db.execute(sql`
+    SELECT
+      to_char(date_trunc('day', created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
+      coalesce(sum(price::numeric * qty::numeric), 0)::float8 AS spot_volume,
+      count(*)::int AS trade_count
+    FROM trades
+    WHERE created_at >= NOW() - INTERVAL '7 days'
+    GROUP BY 1
+    ORDER BY 1 ASC
+  `);
+  // Ensure all 7 days are present (fill gaps with 0)
+  const map = new Map<string, { spotVolume: number; tradeCount: number }>();
+  for (const r of rows.rows as any[]) {
+    map.set(String(r.day), { spotVolume: Number(r.spot_volume), tradeCount: Number(r.trade_count) });
+  }
+  const result = [];
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date(Date.now() - i * 86_400_000);
+    const key = d.toISOString().slice(0, 10);
+    const label = d.toLocaleDateString("en-IN", { month: "short", day: "numeric" });
+    const v = map.get(key) ?? { spotVolume: 0, tradeCount: 0 };
+    result.push({ date: key, label, spotVolume: v.spotVolume, tradeCount: v.tradeCount });
+  }
+  res.json(result);
+});
+
+// ─── Admin: 30-day user growth ────────────────────────────────────────────────
+router.get("/admin/stats/user-growth", supportPlus, async (_req, res): Promise<void> => {
+  const rows = await db.execute(sql`
+    SELECT
+      to_char(date_trunc('day', created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
+      count(*)::int AS signups
+    FROM users
+    WHERE created_at >= NOW() - INTERVAL '30 days'
+    GROUP BY 1
+    ORDER BY 1 ASC
+  `);
+  const map = new Map<string, number>();
+  for (const r of rows.rows as any[]) map.set(String(r.day), Number(r.signups));
+  const result = [];
+  for (let i = 29; i >= 0; i--) {
+    const d = new Date(Date.now() - i * 86_400_000);
+    const key = d.toISOString().slice(0, 10);
+    const label = d.toLocaleDateString("en-IN", { month: "short", day: "numeric" });
+    result.push({ date: key, label, signups: map.get(key) ?? 0 });
+  }
+  res.json(result);
+});
+
+// ─── Admin: recent platform-wide activity feed ────────────────────────────────
+router.get("/admin/stats/activity", supportPlus, async (_req, res): Promise<void> => {
+  const [recentTrades, recentOrders] = await Promise.all([
+    db.execute(sql`
+      SELECT
+        t.id,
+        coalesce(p.symbol, 'UNKNOWN') AS symbol,
+        t.price::float8, t.qty::float8,
+        t.side, t.created_at,
+        u.email AS user_email
+      FROM trades t
+      LEFT JOIN pairs p ON p.id = t.pair_id
+      LEFT JOIN users u ON u.id = t.user_id
+      WHERE t.created_at >= NOW() - INTERVAL '24 hours'
+      ORDER BY t.created_at DESC
+      LIMIT 10
+    `),
+    db.execute(sql`
+      SELECT
+        o.id, o.side, o.type,
+        o.price::float8, o.qty::float8, o.status, o.created_at,
+        p.symbol AS pair,
+        u.email AS user_email
+      FROM orders o
+      LEFT JOIN pairs p ON p.id = o.pair_id
+      LEFT JOIN users u ON u.id = o.user_id
+      ORDER BY o.created_at DESC
+      LIMIT 10
+    `),
+  ]);
+  res.json({
+    trades: recentTrades.rows,
+    orders: recentOrders.rows,
+  });
+});
+
 // ─── Admin: user security actions (reset 2FA / force logout) ─────────────────
 router.post("/admin/users/:id/disable-2fa", adminOnly, async (req, res): Promise<void> => {
   const id = Number(Array.isArray(req.params.id) ? req.params.id[0] : req.params.id);

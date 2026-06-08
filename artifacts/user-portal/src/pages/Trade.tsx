@@ -322,6 +322,20 @@ export default function Trade() {
   const isPro = layoutMode === "pro";
   const bookRows = isPro ? 16 : 12;
 
+  // ─── Keyboard shortcuts (B=buy, S=sell, ignore when typing) ──────
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || (e.target as HTMLElement)?.isContentEditable) return;
+      if (e.key === "b" || e.key === "B") setSide("buy");
+      if (e.key === "s" || e.key === "S") setSide("sell");
+      if (e.key === "1") setType("limit");
+      if (e.key === "2") setType("market");
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, []);
+
   const lastPx = ticker?.lastPrice || 0;
   const pct = ticker?.priceChangePercent || 0;
   const high = ticker?.high || 0;
@@ -732,22 +746,32 @@ export default function Trade() {
                 <span className="text-right">Total</span>
               </div>
               {/* Asks reversed (lowest near spread) */}
-              {orderbook.asks.slice(0, bookRows).reverse().map(([px, qty], i) => {
-                const cumulative = orderbook.asks.slice(0, bookRows - i).reduce((s, [, q]) => s + q, 0);
-                return (
-                  <button
-                    key={`ask-${i}`}
-                    type="button"
-                    onClick={() => fillFromOrderbook(px, qty, "buy")}
-                    className="relative grid grid-cols-3 py-[2px] px-1 w-full hover:bg-destructive/5 transition-colors"
-                  >
-                    <div className="absolute right-0 top-0 bottom-0 bg-destructive/10 pointer-events-none" style={{ width: `${(qty / maxAskQty) * 100}%` }} />
-                    <span className="relative text-destructive tabular-nums text-left">{fmtNum(px, quote === "INR" ? 2 : 4)}</span>
-                    <span className="relative text-right tabular-nums">{fmtNum(qty, 4)}</span>
-                    <span className="relative text-right tabular-nums text-muted-foreground/70">{fmtNum(cumulative, 2)}</span>
-                  </button>
-                );
-              })}
+              {(() => {
+                const asks = orderbook.asks.slice(0, bookRows);
+                const totalAskQty = asks.reduce((s, [, q]) => s + q, 0) || 1;
+                let cumAsk = 0;
+                const cumAsks: number[] = [];
+                for (const [, q] of asks) { cumAsk += q; cumAsks.push(cumAsk); }
+                return asks.slice().reverse().map(([px, qty], i) => {
+                  const cumIdx = bookRows - 1 - i;
+                  const cumPct = ((cumAsks[cumIdx] ?? 0) / totalAskQty) * 100;
+                  const rowPct = (qty / (maxAskQty || 1)) * 100;
+                  return (
+                    <button
+                      key={`ask-${i}`}
+                      type="button"
+                      onClick={() => fillFromOrderbook(px, qty, "buy")}
+                      className="relative grid grid-cols-3 py-[2px] px-1 w-full hover:bg-destructive/10 transition-colors"
+                    >
+                      <div className="absolute right-0 top-0 bottom-0 bg-destructive/[0.07] pointer-events-none" style={{ width: `${cumPct}%` }} />
+                      <div className="absolute right-0 top-0 bottom-0 bg-destructive/[0.14] pointer-events-none" style={{ width: `${rowPct}%` }} />
+                      <span className="relative text-destructive tabular-nums text-left text-[11px]">{fmtNum(px, quote === "INR" ? 2 : 4)}</span>
+                      <span className="relative text-right tabular-nums text-[11px]">{fmtNum(qty, 4)}</span>
+                      <span className="relative text-right tabular-nums text-muted-foreground/70 text-[10px]">{fmtNum(cumAsks[cumIdx] ?? 0, 2)}</span>
+                    </button>
+                  );
+                });
+              })()}
               {/* Spread row */}
               <div className="my-1 border-y border-border bg-muted/20 px-2 py-1.5 flex items-center justify-between">
                 <span className={`font-bold text-sm tabular-nums ${pct >= 0 ? "text-success" : "text-destructive"}`}>
@@ -759,22 +783,30 @@ export default function Trade() {
                 </span>
               </div>
               {/* Bids */}
-              {orderbook.bids.slice(0, bookRows).map(([px, qty], i) => {
-                const cumulative = orderbook.bids.slice(0, i + 1).reduce((s, [, q]) => s + q, 0);
-                return (
-                  <button
-                    key={`bid-${i}`}
-                    type="button"
-                    onClick={() => fillFromOrderbook(px, qty, "sell")}
-                    className="relative grid grid-cols-3 py-[2px] px-1 w-full hover:bg-success/5 transition-colors"
-                  >
-                    <div className="absolute right-0 top-0 bottom-0 bg-success/10 pointer-events-none" style={{ width: `${(qty / maxBidQty) * 100}%` }} />
-                    <span className="relative text-success tabular-nums text-left">{fmtNum(px, quote === "INR" ? 2 : 4)}</span>
-                    <span className="relative text-right tabular-nums">{fmtNum(qty, 4)}</span>
-                    <span className="relative text-right tabular-nums text-muted-foreground/70">{fmtNum(cumulative, 2)}</span>
-                  </button>
-                );
-              })}
+              {(() => {
+                const bids = orderbook.bids.slice(0, bookRows);
+                const totalBidQty = bids.reduce((s, [, q]) => s + q, 0) || 1;
+                let cumBid = 0;
+                return bids.map(([px, qty], i) => {
+                  cumBid += qty;
+                  const cumPct = (cumBid / totalBidQty) * 100;
+                  const rowPct = (qty / (maxBidQty || 1)) * 100;
+                  return (
+                    <button
+                      key={`bid-${i}`}
+                      type="button"
+                      onClick={() => fillFromOrderbook(px, qty, "sell")}
+                      className="relative grid grid-cols-3 py-[2px] px-1 w-full hover:bg-success/10 transition-colors"
+                    >
+                      <div className="absolute right-0 top-0 bottom-0 bg-success/[0.07] pointer-events-none" style={{ width: `${cumPct}%` }} />
+                      <div className="absolute right-0 top-0 bottom-0 bg-success/[0.14] pointer-events-none" style={{ width: `${rowPct}%` }} />
+                      <span className="relative text-success tabular-nums text-left text-[11px]">{fmtNum(px, quote === "INR" ? 2 : 4)}</span>
+                      <span className="relative text-right tabular-nums text-[11px]">{fmtNum(qty, 4)}</span>
+                      <span className="relative text-right tabular-nums text-muted-foreground/70 text-[10px]">{fmtNum(cumBid, 2)}</span>
+                    </button>
+                  );
+                });
+              })()}
               {orderbook.bids.length === 0 && orderbook.asks.length === 0 && (
                 <div className="py-6 text-center text-muted-foreground text-xs">No depth yet</div>
               )}
@@ -868,7 +900,7 @@ export default function Trade() {
               <button
                 type="button"
                 onClick={() => setSide("buy")}
-                className={`py-2 rounded-md text-sm font-bold transition-all ${
+                className={`relative py-2 rounded-md text-sm font-bold transition-all ${
                   side === "buy"
                     ? "bg-gradient-to-b from-emerald-500 to-emerald-600 text-white shadow-sm shadow-emerald-500/30"
                     : "text-muted-foreground hover:text-foreground"
@@ -876,11 +908,12 @@ export default function Trade() {
               >
                 <TrendingUp className="h-3.5 w-3.5 inline-block mr-1 -mt-0.5" />
                 Buy {base}
+                <span className={`absolute top-0.5 right-1.5 text-[8px] font-mono leading-none ${side === "buy" ? "text-emerald-200/60" : "text-muted-foreground/40"}`}>B</span>
               </button>
               <button
                 type="button"
                 onClick={() => setSide("sell")}
-                className={`py-2 rounded-md text-sm font-bold transition-all ${
+                className={`relative py-2 rounded-md text-sm font-bold transition-all ${
                   side === "sell"
                     ? "bg-gradient-to-b from-rose-500 to-rose-600 text-white shadow-sm shadow-rose-500/30"
                     : "text-muted-foreground hover:text-foreground"
@@ -888,6 +921,7 @@ export default function Trade() {
               >
                 <TrendingDown className="h-3.5 w-3.5 inline-block mr-1 -mt-0.5" />
                 Sell {base}
+                <span className={`absolute top-0.5 right-1.5 text-[8px] font-mono leading-none ${side === "sell" ? "text-rose-200/60" : "text-muted-foreground/40"}`}>S</span>
               </button>
             </div>
 
