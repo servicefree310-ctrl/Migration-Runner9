@@ -1,0 +1,1 @@
+- [Go Matching Engine — Node API integration](go-matching-engine.md) — Go runs at 127.0.0.1:8090; futures.ts GO_BASE must point there; restoreBooksOnBoot re-seeds on restart.
