@@ -1,4 +1,4 @@
-modules = ["nodejs-24"]
+modules = ["nodejs-24", "go", "go-1.21"]
 
 [deployment]
 router = "application"
@@ -10,6 +10,26 @@ env = { "CI" = "true" }
 
 [workflows]
 runButton = "Project"
+
+[[workflows.workflow]]
+name = "Project"
+mode = "parallel"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "workflow.run"
+args = "artifacts/go-service: Go Service"
+
+[[workflows.workflow]]
+name = "artifacts/go-service: Go Service"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "cd artifacts/go-service && go run ."
+
+[workflows.workflow.metadata]
+outputType = "console"
 
 [agent]
 stack = "PNPM_WORKSPACE"
@@ -34,3 +54,10 @@ externalPort = 3002
 [[ports]]
 localPort = 23744
 externalPort = 3000
+
+[[ports]]
+localPort = 24725
+externalPort = 3001
+
+[nix]
+channel = "stable-25_05"
