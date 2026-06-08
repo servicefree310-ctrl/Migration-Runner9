@@ -27,7 +27,7 @@ import {
   Coins as CoinsIcon, Plus, Pencil, Trash2, Search, RefreshCw, ListChecks,
   Eye, EyeOff, TrendingUp, TrendingDown, Activity, Sparkles, Calendar, Link2,
   Image as ImageIcon, FileText, Hash, Tag, Layers, Zap, Loader2,
-  CircleDollarSign, AlertTriangle,
+  CircleDollarSign, AlertTriangle, Download, ExternalLink,
 } from "lucide-react";
 
 type Coin = {
@@ -116,6 +116,8 @@ export default function CoinsPage() {
   const [open, setOpen] = useState(false);
   const [edit, setEdit] = useState<Coin | null>(null);
   const [deleteFor, setDeleteFor] = useState<Coin | null>(null);
+  const [discoveryOpen, setDiscoveryOpen] = useState(false);
+  const [prefill, setPrefill] = useState<Partial<Coin> | null>(null);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<PageSizeOption>(20);
 
@@ -216,7 +218,18 @@ export default function CoinsPage() {
               Refresh
             </Button>
             {isAdmin && (
-              <Button onClick={() => setOpen(true)} data-testid="button-add-coin">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setDiscoveryOpen(true)}
+                data-testid="button-binance-discover"
+              >
+                <Download className="w-4 h-4 mr-1.5" />
+                Import from Binance
+              </Button>
+            )}
+            {isAdmin && (
+              <Button onClick={() => { setPrefill(null); setOpen(true); }} data-testid="button-add-coin">
                 <Plus className="w-4 h-4 mr-1.5" />
                 Add Coin
               </Button>
@@ -419,16 +432,33 @@ export default function CoinsPage() {
         />
       </div>
 
-      {/* Add coin */}
+      {/* Add coin (plain or pre-filled from Binance import) */}
       {isAdmin && (
         <CoinFormDialog
           open={open}
-          onOpenChange={setOpen}
-          title="Add new coin"
-          description="Set the symbol, pricing source, and listing details."
+          onOpenChange={(o) => { if (!o) { setOpen(false); setPrefill(null); } else setOpen(true); }}
+          title={prefill ? `Import ${prefill.symbol} from Binance` : "Add new coin"}
+          description={prefill
+            ? "Pre-filled from Binance. Review and adjust before saving."
+            : "Set the symbol, pricing source, and listing details."}
           submitLabel="Add coin"
           submitting={create.isPending}
+          initial={prefill ?? undefined}
           onSubmit={(v) => create.mutate(v)}
+        />
+      )}
+
+      {/* Binance discovery */}
+      {isAdmin && (
+        <BinanceDiscoveryDialog
+          open={discoveryOpen}
+          onOpenChange={setDiscoveryOpen}
+          existingSymbols={new Set(data.map((c) => c.symbol.toUpperCase()))}
+          onImport={(coin) => {
+            setDiscoveryOpen(false);
+            setPrefill(coin);
+            setOpen(true);
+          }}
         />
       )}
 
@@ -478,6 +508,202 @@ export default function CoinsPage() {
     </div>
   );
 }
+
+// ───── Binance discovery dialog ───────────────────────────────────────────
+type DiscoveredCoin = {
+  symbol: string; suggestedName: string; binanceSymbol: string;
+  lastPrice: number; priceChangePercent: number; quoteVolume: number; logoUrl: string;
+};
+
+function BinanceDiscoveryDialog({
+  open, onOpenChange, existingSymbols, onImport,
+}: {
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+  existingSymbols: Set<string>;
+  onImport: (coin: Partial<Coin>) => void;
+}) {
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [coins, setCoins] = useState<DiscoveredCoin[]>([]);
+  const [search, setSearch] = useState("");
+  const [logoErrors, setLogoErrors] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!open) return;
+    setLoading(true);
+    setError(null);
+    fetch("/api/admin/coins/binance-discover", { credentials: "include" })
+      .then((r) => {
+        if (!r.ok) return r.json().then((d) => { throw new Error(d?.error || "Failed"); });
+        return r.json();
+      })
+      .then((data: DiscoveredCoin[]) => setCoins(data))
+      .catch((e) => setError(e.message))
+      .finally(() => setLoading(false));
+  }, [open]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return coins;
+    return coins.filter((c) =>
+      c.symbol.toLowerCase().includes(q) ||
+      c.binanceSymbol.toLowerCase().includes(q) ||
+      c.suggestedName.toLowerCase().includes(q),
+    );
+  }, [coins, search]);
+
+  function fmtVol(v: number): string {
+    if (v >= 1e9) return `$${(v / 1e9).toFixed(1)}B`;
+    if (v >= 1e6) return `$${(v / 1e6).toFixed(1)}M`;
+    if (v >= 1e3) return `$${(v / 1e3).toFixed(0)}K`;
+    return `$${v.toFixed(0)}`;
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-2xl">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Download className="w-5 h-5 text-amber-400" />
+            Import from Binance
+          </DialogTitle>
+          <DialogDescription>
+            Coins trading on Binance (USDT pairs) not yet in your platform. Sorted by 24h volume.
+            Click <strong>Pre-fill</strong> to open the add-coin form with the details already filled in.
+          </DialogDescription>
+        </DialogHeader>
+
+        {/* Search */}
+        <div className="relative">
+          <Search className="w-4 h-4 absolute left-2.5 top-2.5 text-muted-foreground" />
+          <Input
+            placeholder="Search symbol or name…"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="pl-8"
+            autoFocus
+          />
+        </div>
+
+        {/* Body */}
+        <div className="max-h-[55vh] overflow-y-auto rounded-lg border border-border/50">
+          {loading && (
+            <div className="flex items-center justify-center py-16 gap-3 text-muted-foreground">
+              <Loader2 className="w-5 h-5 animate-spin" />
+              Fetching from Binance…
+            </div>
+          )}
+          {!loading && error && (
+            <div className="flex items-center justify-center py-12 gap-2 text-destructive text-sm">
+              <AlertTriangle className="w-4 h-4" />
+              {error}
+            </div>
+          )}
+          {!loading && !error && filtered.length === 0 && (
+            <div className="text-center py-12 text-sm text-muted-foreground">
+              {search ? "No coins match your search." : "All top Binance coins are already in your platform 🎉"}
+            </div>
+          )}
+          {!loading && !error && filtered.length > 0 && (
+            <table className="w-full text-sm">
+              <thead className="bg-muted/30 sticky top-0 z-10">
+                <tr className="text-xs uppercase tracking-wider text-muted-foreground">
+                  <th className="text-left font-medium px-4 py-2.5">Coin</th>
+                  <th className="text-right font-medium px-4 py-2.5">Price</th>
+                  <th className="text-right font-medium px-4 py-2.5">24h %</th>
+                  <th className="text-right font-medium px-4 py-2.5">Volume</th>
+                  <th className="px-4 py-2.5" />
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border/40">
+                {filtered.slice(0, 60).map((c) => {
+                  const up = c.priceChangePercent >= 0;
+                  const alreadyIn = existingSymbols.has(c.symbol);
+                  return (
+                    <tr key={c.symbol} className="hover:bg-muted/20 transition-colors">
+                      <td className="px-4 py-2.5">
+                        <div className="flex items-center gap-2.5">
+                          {logoErrors.has(c.symbol) ? (
+                            <div className={cn(
+                              "w-7 h-7 rounded-full bg-gradient-to-br flex items-center justify-center text-white font-bold text-[10px] ring-1 ring-white/10",
+                              coinGradient(c.symbol),
+                            )}>
+                              {c.symbol.slice(0, 3)}
+                            </div>
+                          ) : (
+                            <img
+                              src={c.logoUrl}
+                              alt={c.symbol}
+                              className="w-7 h-7 rounded-full bg-muted/20 ring-1 ring-border/40"
+                              onError={() => setLogoErrors((s) => new Set([...s, c.symbol]))}
+                            />
+                          )}
+                          <div>
+                            <span className="font-semibold">{c.symbol}</span>
+                            <div className="text-[11px] text-muted-foreground">{c.binanceSymbol}</div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-4 py-2.5 text-right tabular-nums font-medium">
+                        {c.lastPrice >= 1
+                          ? `$${c.lastPrice.toLocaleString("en-US", { maximumFractionDigits: 2 })}`
+                          : `$${c.lastPrice.toPrecision(4)}`}
+                      </td>
+                      <td className="px-4 py-2.5 text-right">
+                        <span className={cn(
+                          "inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-xs font-medium tabular-nums",
+                          up ? "bg-emerald-500/15 text-emerald-400" : "bg-red-500/15 text-red-400",
+                        )}>
+                          {up ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
+                          {c.priceChangePercent.toFixed(2)}%
+                        </span>
+                      </td>
+                      <td className="px-4 py-2.5 text-right text-xs text-muted-foreground tabular-nums">
+                        {fmtVol(c.quoteVolume)}
+                      </td>
+                      <td className="px-4 py-2.5 text-right">
+                        <Button
+                          size="sm"
+                          variant={alreadyIn ? "secondary" : "default"}
+                          disabled={alreadyIn}
+                          onClick={() => onImport({
+                            symbol: c.symbol,
+                            name: c.suggestedName,
+                            binanceSymbol: c.binanceSymbol,
+                            priceSource: "binance",
+                            currentPrice: String(c.lastPrice),
+                            change24h: String(c.priceChangePercent.toFixed(4)),
+                            logoUrl: logoErrors.has(c.symbol) ? null : c.logoUrl,
+                            type: "crypto",
+                            decimals: 8,
+                            status: "active",
+                            isListed: true,
+                          })}
+                          data-testid={`button-import-${c.symbol}`}
+                        >
+                          {alreadyIn ? "Already added" : (
+                            <><ExternalLink className="w-3.5 h-3.5 mr-1" />Pre-fill</>
+                          )}
+                        </Button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+
+        <div className="flex items-center justify-between text-xs text-muted-foreground pt-1">
+          <span>{filtered.length} new coin{filtered.length !== 1 ? "s" : ""} found on Binance</span>
+          <Button variant="ghost" size="sm" onClick={() => onOpenChange(false)}>Close</Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+void ExternalLink; void FileText; void Hash; void Layers;
 
 // ───── Coin form dialog ────────────────────────────────────────────────────
 function CoinFormDialog({

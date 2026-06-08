@@ -305,6 +305,54 @@ router.delete("/admin/coins/:id", adminOnly, async (req, res): Promise<void> => 
   res.sendStatus(204);
 });
 
+// Binance discovery — returns USDT-quoted coins on Binance not yet in our DB.
+// Sorted by 24h USDT volume descending, capped at top 150.
+router.get("/admin/coins/binance-discover", adminOnly, async (_req, res): Promise<void> => {
+  // Fetch Binance 24hr tickers (public, no key needed)
+  const bnResp = await fetch("https://api.binance.com/api/v3/ticker/24hr", {
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!bnResp.ok) {
+    res.status(502).json({ error: "Binance API unavailable" });
+    return;
+  }
+  const tickers: Array<{
+    symbol: string; lastPrice: string; priceChangePercent: string; quoteVolume: string;
+  }> = await bnResp.json();
+
+  // Only consider USDT-quoted pairs (most liquid, easiest to map 1-to-1 with a base coin)
+  const usdtPairs = tickers
+    .filter((t) => t.symbol.endsWith("USDT"))
+    .map((t) => ({
+      baseSymbol: t.symbol.slice(0, -4),   // strip "USDT"
+      binanceSymbol: t.symbol,
+      lastPrice: Number(t.lastPrice),
+      priceChangePercent: Number(t.priceChangePercent),
+      quoteVolume: Number(t.quoteVolume),
+    }))
+    .filter((t) => t.baseSymbol.length >= 2 && t.baseSymbol.length <= 12)
+    .sort((a, b) => b.quoteVolume - a.quoteVolume)
+    .slice(0, 150);
+
+  // Get every symbol we already track
+  const existing = await db.select({ symbol: coinsTable.symbol }).from(coinsTable);
+  const existingSet = new Set(existing.map((c) => c.symbol.toUpperCase()));
+
+  const newCoins = usdtPairs.filter((t) => !existingSet.has(t.baseSymbol.toUpperCase()));
+
+  res.json(newCoins.map((c) => ({
+    symbol: c.baseSymbol.toUpperCase(),
+    // Suggested name: same as symbol for now — admin can refine before saving
+    suggestedName: c.baseSymbol.charAt(0).toUpperCase() + c.baseSymbol.slice(1).toLowerCase(),
+    binanceSymbol: c.binanceSymbol,
+    lastPrice: c.lastPrice,
+    priceChangePercent: c.priceChangePercent,
+    quoteVolume: c.quoteVolume,
+    // Logo hint: well-known CDN keyed by lowercase symbol (graceful 404 on unknowns)
+    logoUrl: `https://cdn.jsdelivr.net/npm/cryptocurrency-icons@0.18.1/svg/color/${c.baseSymbol.toLowerCase()}.svg`,
+  })));
+});
+
 // Networks
 router.get("/admin/networks", supportPlus, async (req, res): Promise<void> => {
   const coinId = req.query.coinId ? Number(req.query.coinId) : null;
