@@ -1,4 +1,4 @@
-import { db, coinsTable, pairsTable } from "@workspace/db";
+import { db, coinsTable, pairsTable, networksTable } from "@workspace/db";
 import { eq, sql } from "drizzle-orm";
 
 // ─── 100 Coins ────────────────────────────────────────────────────────────────
@@ -244,10 +244,273 @@ async function seedPairs() {
   console.log(`   ✅ ${pairRows.length} pairs upserted.`);
 }
 
+// ─── Network definitions per coin ─────────────────────────────────────────────
+// Each entry: { coinSymbol, name, chain, contractAddress?, minDeposit, minWithdraw, withdrawFee, confirmations }
+const NETWORKS: Array<{
+  coin: string; name: string; chain: string; contract?: string;
+  minDep?: string; minWith?: string; fee?: string; confs?: number; explorer?: string;
+}> = [
+  // BTC
+  { coin: "BTC",   name: "Bitcoin",          chain: "BTC",      confs: 3,  minDep: "0.0001",  minWith: "0.0005",  fee: "0.0002",   explorer: "https://blockchair.com/bitcoin/transaction/{txid}" },
+  // ETH
+  { coin: "ETH",   name: "Ethereum (ERC-20)", chain: "ETH",      confs: 12, minDep: "0.002",   minWith: "0.01",    fee: "0.003",    explorer: "https://etherscan.io/tx/{txid}" },
+  { coin: "ETH",   name: "Arbitrum One",      chain: "ARBITRUM", confs: 10, minDep: "0.001",   minWith: "0.005",   fee: "0.001",    explorer: "https://arbiscan.io/tx/{txid}" },
+  { coin: "ETH",   name: "Optimism",          chain: "OPTIMISM", confs: 10, minDep: "0.001",   minWith: "0.005",   fee: "0.001",    explorer: "https://optimistic.etherscan.io/tx/{txid}" },
+  // BNB
+  { coin: "BNB",   name: "BNB Chain (BEP-20)",chain: "BNB",      confs: 15, minDep: "0.01",    minWith: "0.05",    fee: "0.001",    explorer: "https://bscscan.com/tx/{txid}" },
+  // SOL
+  { coin: "SOL",   name: "Solana",            chain: "SOL",      confs: 1,  minDep: "0.01",    minWith: "0.05",    fee: "0.001",    explorer: "https://solscan.io/tx/{txid}" },
+  // XRP
+  { coin: "XRP",   name: "XRP Ledger",        chain: "XRP",      confs: 6,  minDep: "0.1",     minWith: "5",       fee: "0.25",     explorer: "https://xrpscan.com/tx/{txid}" },
+  // ADA
+  { coin: "ADA",   name: "Cardano",           chain: "ADA",      confs: 15, minDep: "2",       minWith: "5",       fee: "1",        explorer: "https://cardanoscan.io/transaction/{txid}" },
+  // AVAX
+  { coin: "AVAX",  name: "Avalanche C-Chain", chain: "AVAX",     confs: 12, minDep: "0.1",     minWith: "0.5",     fee: "0.01",     explorer: "https://snowtrace.io/tx/{txid}" },
+  // DOGE
+  { coin: "DOGE",  name: "Dogecoin",          chain: "DOGE",     confs: 6,  minDep: "10",      minWith: "50",      fee: "2",        explorer: "https://blockchair.com/dogecoin/transaction/{txid}" },
+  // TRX
+  { coin: "TRX",   name: "TRON (TRC-20)",     chain: "TRX",      confs: 20, minDep: "1",       minWith: "10",      fee: "1",        explorer: "https://tronscan.org/#/transaction/{txid}" },
+  // DOT
+  { coin: "DOT",   name: "Polkadot",          chain: "DOT",      confs: 12, minDep: "0.1",     minWith: "1",       fee: "0.1",      explorer: "https://polkascan.io/polkadot/transaction/{txid}" },
+  // MATIC / Polygon
+  { coin: "MATIC", name: "Polygon (MATIC)",   chain: "POLYGON",  confs: 128,minDep: "1",       minWith: "5",       fee: "0.1",      explorer: "https://polygonscan.com/tx/{txid}" },
+  { coin: "MATIC", name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0x7d1afa7b718fb893db30a3abc0cfc608aacfebb0", confs: 12, minDep: "1", minWith: "5", fee: "1", explorer: "https://etherscan.io/tx/{txid}" },
+  // LINK
+  { coin: "LINK",  name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0x514910771af9ca656af840dff83e8264ecf986ca", confs: 12, minDep: "0.5", minWith: "2", fee: "0.3", explorer: "https://etherscan.io/tx/{txid}" },
+  { coin: "LINK",  name: "BNB Chain (BEP-20)",chain: "BNB",      contract: "0xf8a0bf9cf54bb92f17374d9e9a321e6a111a51bd", confs: 15, minDep: "0.5", minWith: "2", fee: "0.1", explorer: "https://bscscan.com/tx/{txid}" },
+  // LTC
+  { coin: "LTC",   name: "Litecoin",          chain: "LTC",      confs: 4,  minDep: "0.01",    minWith: "0.05",    fee: "0.002",    explorer: "https://blockchair.com/litecoin/transaction/{txid}" },
+  // BCH
+  { coin: "BCH",   name: "Bitcoin Cash",      chain: "BCH",      confs: 6,  minDep: "0.001",   minWith: "0.005",   fee: "0.001",    explorer: "https://blockchair.com/bitcoin-cash/transaction/{txid}" },
+  // USDT — multi-network stablecoin
+  { coin: "USDT",  name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0xdac17f958d2ee523a2206206994597c13d831ec7", confs: 12, minDep: "5",  minWith: "20",  fee: "2",    explorer: "https://etherscan.io/tx/{txid}" },
+  { coin: "USDT",  name: "TRON (TRC-20)",     chain: "TRX",      contract: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",        confs: 20, minDep: "1",  minWith: "5",   fee: "1",    explorer: "https://tronscan.org/#/transaction/{txid}" },
+  { coin: "USDT",  name: "BNB Chain (BEP-20)",chain: "BNB",      contract: "0x55d398326f99059ff775485246999027b3197955", confs: 15, minDep: "1",  minWith: "5",   fee: "0.5",  explorer: "https://bscscan.com/tx/{txid}" },
+  { coin: "USDT",  name: "Solana (SPL)",      chain: "SOL",      contract: "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", confs: 1, minDep: "1", minWith: "5",   fee: "0.1",  explorer: "https://solscan.io/tx/{txid}" },
+  { coin: "USDT",  name: "Polygon",           chain: "POLYGON",  contract: "0xc2132d05d31c914a87c6611c10748aeb04b58e8f", confs: 128,minDep: "1",  minWith: "5",   fee: "0.5",  explorer: "https://polygonscan.com/tx/{txid}" },
+  { coin: "USDT",  name: "Arbitrum",          chain: "ARBITRUM", contract: "0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9", confs: 10, minDep: "1",  minWith: "5",   fee: "0.2",  explorer: "https://arbiscan.io/tx/{txid}" },
+  // USDC — multi-network stablecoin
+  { coin: "USDC",  name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", confs: 12, minDep: "5",  minWith: "20",  fee: "2",    explorer: "https://etherscan.io/tx/{txid}" },
+  { coin: "USDC",  name: "BNB Chain (BEP-20)",chain: "BNB",      contract: "0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d", confs: 15, minDep: "1",  minWith: "5",   fee: "0.5",  explorer: "https://bscscan.com/tx/{txid}" },
+  { coin: "USDC",  name: "Solana (SPL)",      chain: "SOL",      contract: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", confs: 1, minDep: "1", minWith: "5",   fee: "0.1",  explorer: "https://solscan.io/tx/{txid}" },
+  { coin: "USDC",  name: "Polygon",           chain: "POLYGON",  contract: "0x2791bca1f2de4661ed88a30c99a7a9449aa84174", confs: 128,minDep: "1",  minWith: "5",   fee: "0.5",  explorer: "https://polygonscan.com/tx/{txid}" },
+  // UNI
+  { coin: "UNI",   name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0x1f9840a85d5af5bf1d1762f925bdaddc4201f984", confs: 12, minDep: "0.5", minWith: "2",   fee: "0.3",  explorer: "https://etherscan.io/tx/{txid}" },
+  { coin: "UNI",   name: "BNB Chain (BEP-20)",chain: "BNB",      contract: "0xbf5140a22578168fd562dccf235e5d43a02ce9b1", confs: 15, minDep: "0.5", minWith: "2",   fee: "0.1",  explorer: "https://bscscan.com/tx/{txid}" },
+  // XLM
+  { coin: "XLM",   name: "Stellar",           chain: "XLM",      confs: 5,  minDep: "1",       minWith: "5",       fee: "0.1",      explorer: "https://stellar.expert/explorer/public/tx/{txid}" },
+  // ATOM
+  { coin: "ATOM",  name: "Cosmos",            chain: "ATOM",     confs: 6,  minDep: "0.01",    minWith: "0.1",     fee: "0.01",     explorer: "https://www.mintscan.io/cosmos/txs/{txid}" },
+  // XMR
+  { coin: "XMR",   name: "Monero",            chain: "XMR",      confs: 10, minDep: "0.01",    minWith: "0.05",    fee: "0.0001",   explorer: "https://xmrchain.net/tx/{txid}" },
+  // ETC
+  { coin: "ETC",   name: "Ethereum Classic",  chain: "ETC",      confs: 20, minDep: "0.01",    minWith: "0.1",     fee: "0.01",     explorer: "https://blockscout.com/etc/mainnet/tx/{txid}" },
+  // ALGO
+  { coin: "ALGO",  name: "Algorand",          chain: "ALGO",     confs: 1,  minDep: "1",       minWith: "5",       fee: "0.01",     explorer: "https://algoexplorer.io/tx/{txid}" },
+  // VET
+  { coin: "VET",   name: "VeChain",           chain: "VET",      confs: 20, minDep: "10",      minWith: "100",     fee: "20",       explorer: "https://explore.vechain.org/transactions/{txid}" },
+  // FTM
+  { coin: "FTM",   name: "Fantom (FTM)",      chain: "FTM",      confs: 5,  minDep: "1",       minWith: "10",      fee: "0.5",      explorer: "https://ftmscan.com/tx/{txid}" },
+  { coin: "FTM",   name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0x4e15361fd6b4bb609fa63c81a2be19d873717870", confs: 12, minDep: "1", minWith: "10",  fee: "1",    explorer: "https://etherscan.io/tx/{txid}" },
+  // NEAR
+  { coin: "NEAR",  name: "NEAR Protocol",     chain: "NEAR",     confs: 1,  minDep: "0.1",     minWith: "1",       fee: "0.05",     explorer: "https://nearblocks.io/txns/{txid}" },
+  // ICP
+  { coin: "ICP",   name: "Internet Computer", chain: "ICP",      confs: 1,  minDep: "0.1",     minWith: "1",       fee: "0.001",    explorer: "https://dashboard.internetcomputer.org/transaction/{txid}" },
+  // HBAR
+  { coin: "HBAR",  name: "Hedera",            chain: "HBAR",     confs: 1,  minDep: "1",       minWith: "10",      fee: "0.05",     explorer: "https://hashscan.io/mainnet/transaction/{txid}" },
+  // APT
+  { coin: "APT",   name: "Aptos",             chain: "APT",      confs: 1,  minDep: "0.1",     minWith: "1",       fee: "0.001",    explorer: "https://aptoscan.com/transaction/{txid}" },
+  // ARB
+  { coin: "ARB",   name: "Arbitrum One",      chain: "ARBITRUM", contract: "0x912ce59144191c1204e64559fe8253a0e49e6548", confs: 10, minDep: "1", minWith: "5", fee: "0.2", explorer: "https://arbiscan.io/tx/{txid}" },
+  // OP
+  { coin: "OP",    name: "Optimism",          chain: "OPTIMISM", contract: "0x4200000000000000000000000000000000000042", confs: 10, minDep: "1", minWith: "5", fee: "0.2", explorer: "https://optimistic.etherscan.io/tx/{txid}" },
+  // MKR
+  { coin: "MKR",   name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0x9f8f72aa9304c8b593d555f12ef6589cc3a579a2", confs: 12, minDep: "0.001", minWith: "0.005", fee: "0.001", explorer: "https://etherscan.io/tx/{txid}" },
+  // AAVE
+  { coin: "AAVE",  name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0x7fc66500c84a76ad7e9c93437bfc5ac33e2ddae9", confs: 12, minDep: "0.05", minWith: "0.2", fee: "0.01", explorer: "https://etherscan.io/tx/{txid}" },
+  { coin: "AAVE",  name: "Polygon",           chain: "POLYGON",  contract: "0xd6df932a45c0f255f85145f286ea0b292b21c90b", confs: 128,minDep: "0.05", minWith: "0.2", fee: "0.005", explorer: "https://polygonscan.com/tx/{txid}" },
+  // GRT
+  { coin: "GRT",   name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0xc944e90c64b2c07662a292be6244bdf05cda44a7", confs: 12, minDep: "5", minWith: "20", fee: "2", explorer: "https://etherscan.io/tx/{txid}" },
+  // INJ
+  { coin: "INJ",   name: "Injective",         chain: "INJ",      confs: 1,  minDep: "0.1",     minWith: "1",       fee: "0.005",    explorer: "https://explorer.injective.network/transaction/{txid}" },
+  { coin: "INJ",   name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0xe28b3b32b6c345a34ff64674606124dd5aceca30", confs: 12, minDep: "0.1", minWith: "1", fee: "0.05", explorer: "https://etherscan.io/tx/{txid}" },
+  // SUI
+  { coin: "SUI",   name: "Sui",               chain: "SUI",      confs: 1,  minDep: "0.1",     minWith: "1",       fee: "0.01",     explorer: "https://suiexplorer.com/txblock/{txid}" },
+  // SEI
+  { coin: "SEI",   name: "Sei",               chain: "SEI",      confs: 1,  minDep: "1",       minWith: "5",       fee: "0.1",      explorer: "https://www.seiscan.app/pacific-1/txs/{txid}" },
+  // TIA
+  { coin: "TIA",   name: "Celestia",          chain: "TIA",      confs: 1,  minDep: "0.1",     minWith: "1",       fee: "0.01",     explorer: "https://celenium.io/tx/{txid}" },
+  // JUP
+  { coin: "JUP",   name: "Solana (SPL)",      chain: "SOL",      contract: "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN", confs: 1, minDep: "1", minWith: "5", fee: "0.1", explorer: "https://solscan.io/tx/{txid}" },
+  // WIF
+  { coin: "WIF",   name: "Solana (SPL)",      chain: "SOL",      contract: "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm", confs: 1, minDep: "1", minWith: "5", fee: "0.1", explorer: "https://solscan.io/tx/{txid}" },
+  // PEPE
+  { coin: "PEPE",  name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0x6982508145454ce325ddbe47a25d4ec3d2311933", confs: 12, minDep: "100000", minWith: "500000", fee: "50000", explorer: "https://etherscan.io/tx/{txid}" },
+  // BONK
+  { coin: "BONK",  name: "Solana (SPL)",      chain: "SOL",      contract: "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263", confs: 1, minDep: "10000", minWith: "50000", fee: "5000", explorer: "https://solscan.io/tx/{txid}" },
+  // FIL
+  { coin: "FIL",   name: "Filecoin",          chain: "FIL",      confs: 5,  minDep: "0.1",     minWith: "1",       fee: "0.05",     explorer: "https://filfox.info/en/tx/{txid}" },
+  // ZEC
+  { coin: "ZEC",   name: "Zcash",             chain: "ZEC",      confs: 5,  minDep: "0.01",    minWith: "0.05",    fee: "0.001",    explorer: "https://blockchair.com/zcash/transaction/{txid}" },
+  // DASH
+  { coin: "DASH",  name: "Dash",              chain: "DASH",     confs: 6,  minDep: "0.01",    minWith: "0.05",    fee: "0.002",    explorer: "https://blockchair.com/dash/transaction/{txid}" },
+  // LDO
+  { coin: "LDO",   name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0x5a98fcbea516cf06857215779fd812ca3bef1b32", confs: 12, minDep: "5", minWith: "20", fee: "2", explorer: "https://etherscan.io/tx/{txid}" },
+  // RUNE
+  { coin: "RUNE",  name: "THORChain",         chain: "THOR",     confs: 1,  minDep: "0.1",     minWith: "1",       fee: "0.02",     explorer: "https://thorchain.net/tx/{txid}" },
+  // DYDX
+  { coin: "DYDX",  name: "dYdX Chain",        chain: "DYDX",     confs: 1,  minDep: "1",       minWith: "5",       fee: "0.5",      explorer: "https://www.mintscan.io/dydx/txs/{txid}" },
+  { coin: "DYDX",  name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0x92d6c1e31e14520e676a687f0a93788b716beff5", confs: 12, minDep: "1", minWith: "5", fee: "0.5", explorer: "https://etherscan.io/tx/{txid}" },
+  // FET
+  { coin: "FET",   name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0xaea46a60368a7bd060eec7df8cba43b7ef41ad85", confs: 12, minDep: "5", minWith: "20", fee: "2", explorer: "https://etherscan.io/tx/{txid}" },
+  // RNDR
+  { coin: "RNDR",  name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0x6de037ef9ad2725eb40118bb1702ebb27e4aeb24", confs: 12, minDep: "1", minWith: "5", fee: "0.5", explorer: "https://etherscan.io/tx/{txid}" },
+  { coin: "RNDR",  name: "Solana (SPL)",      chain: "SOL",      contract: "rndrizKT3MK1iimdxRdWabcF7Zg7AR5T4nud4EkHBof", confs: 1, minDep: "1", minWith: "5", fee: "0.1", explorer: "https://solscan.io/tx/{txid}" },
+  // AGIX
+  { coin: "AGIX",  name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0x5b7533812759b45c2b44c19e320ba2cd2681b542", confs: 12, minDep: "5", minWith: "20", fee: "2", explorer: "https://etherscan.io/tx/{txid}" },
+  // BAT
+  { coin: "BAT",   name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0x0d8775f648430679a709e98d2b0cb6250d2887ef", confs: 12, minDep: "5", minWith: "20", fee: "2", explorer: "https://etherscan.io/tx/{txid}" },
+  // COMP
+  { coin: "COMP",  name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0xc00e94cb662c3520282e6f5717214004a7f26888", confs: 12, minDep: "0.01", minWith: "0.05", fee: "0.005", explorer: "https://etherscan.io/tx/{txid}" },
+  // CRV
+  { coin: "CRV",   name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0xd533a949740bb3306d119cc777fa900ba034cd52", confs: 12, minDep: "5", minWith: "20", fee: "2", explorer: "https://etherscan.io/tx/{txid}" },
+  // SNX
+  { coin: "SNX",   name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0xc011a73ee8576fb46f5e1c5751ca3b9fe0af2a6f", confs: 12, minDep: "1", minWith: "5", fee: "0.5", explorer: "https://etherscan.io/tx/{txid}" },
+  { coin: "SNX",   name: "Optimism",          chain: "OPTIMISM", contract: "0x8700daec35af8ff88c16bdf0418774cb3d7599b4", confs: 10, minDep: "1", minWith: "5", fee: "0.2", explorer: "https://optimistic.etherscan.io/tx/{txid}" },
+  // 1INCH
+  { coin: "1INCH", name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0x111111111117dc0aa78b770fa6a738034120c302", confs: 12, minDep: "5", minWith: "20", fee: "2", explorer: "https://etherscan.io/tx/{txid}" },
+  { coin: "1INCH", name: "BNB Chain (BEP-20)",chain: "BNB",      contract: "0x111111111117dc0aa78b770fa6a738034120c302", confs: 15, minDep: "5", minWith: "20", fee: "1", explorer: "https://bscscan.com/tx/{txid}" },
+  // SUSHI
+  { coin: "SUSHI", name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0x6b3595068778dd592e39a122f4f5a5cf09c90fe2", confs: 12, minDep: "1", minWith: "5", fee: "0.5", explorer: "https://etherscan.io/tx/{txid}" },
+  // YFI
+  { coin: "YFI",   name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0x0bc529c00c6401aef6d220be8c6ea1667f6ad93e", confs: 12, minDep: "0.001", minWith: "0.005", fee: "0.0005", explorer: "https://etherscan.io/tx/{txid}" },
+  // ANKR
+  { coin: "ANKR",  name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0x8290333cef9e6d528dd5618fb97a76f268f3edd4", confs: 12, minDep: "10", minWith: "50", fee: "5", explorer: "https://etherscan.io/tx/{txid}" },
+  { coin: "ANKR",  name: "BNB Chain (BEP-20)",chain: "BNB",      contract: "0xf307910a4c7bbc79691fd374889b36d8531b08e3", confs: 15, minDep: "10", minWith: "50", fee: "2", explorer: "https://bscscan.com/tx/{txid}" },
+  // ENS
+  { coin: "ENS",   name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0xc18360217d8f7ab5e7c516566761ea12ce7f9d72", confs: 12, minDep: "0.1", minWith: "0.5", fee: "0.05", explorer: "https://etherscan.io/tx/{txid}" },
+  // APE
+  { coin: "APE",   name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0x4d224452801aced8b2f0aebe155379bb5d594381", confs: 12, minDep: "1", minWith: "5", fee: "0.5", explorer: "https://etherscan.io/tx/{txid}" },
+  // SAND
+  { coin: "SAND",  name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0x3845badade8e6dff049820680d1f14bd3903a5d0", confs: 12, minDep: "1", minWith: "5", fee: "0.5", explorer: "https://etherscan.io/tx/{txid}" },
+  { coin: "SAND",  name: "Polygon",           chain: "POLYGON",  contract: "0xbbba073c31bf03b8acf7c28ef0738decf3695683", confs: 128,minDep: "1", minWith: "5", fee: "0.2", explorer: "https://polygonscan.com/tx/{txid}" },
+  // MANA
+  { coin: "MANA",  name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0x0f5d2fb29fb7d3cfee444a200298f468908cc942", confs: 12, minDep: "1", minWith: "5", fee: "0.5", explorer: "https://etherscan.io/tx/{txid}" },
+  // CHZ
+  { coin: "CHZ",   name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0x3506424f91fd33084466f402d5d97f05f8e3b4af", confs: 12, minDep: "10", minWith: "50", fee: "5", explorer: "https://etherscan.io/tx/{txid}" },
+  // EOS
+  { coin: "EOS",   name: "EOS",               chain: "EOS",      confs: 1,  minDep: "0.1",     minWith: "1",       fee: "0.05",     explorer: "https://bloks.io/transaction/{txid}" },
+  // XTZ
+  { coin: "XTZ",   name: "Tezos",             chain: "XTZ",      confs: 5,  minDep: "0.1",     minWith: "1",       fee: "0.01",     explorer: "https://tzstats.com/{txid}" },
+  // IOTA
+  { coin: "IOTA",  name: "IOTA",              chain: "IOTA",     confs: 1,  minDep: "1",       minWith: "10",      fee: "0",        explorer: "https://thetangle.org/transaction/{txid}" },
+  // ZIL
+  { coin: "ZIL",   name: "Zilliqa",           chain: "ZIL",      confs: 10, minDep: "10",      minWith: "100",     fee: "5",        explorer: "https://viewblock.io/zilliqa/tx/{txid}" },
+  // ONE
+  { coin: "ONE",   name: "Harmony",           chain: "ONE",      confs: 12, minDep: "10",      minWith: "100",     fee: "1",        explorer: "https://explorer.harmony.one/tx/{txid}" },
+  // KAVA
+  { coin: "KAVA",  name: "Kava",              chain: "KAVA",     confs: 5,  minDep: "0.1",     minWith: "1",       fee: "0.05",     explorer: "https://explorer.kava.io/txs/{txid}" },
+  // OCEAN
+  { coin: "OCEAN", name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0x967da4048cd07ab37855c090aaf366e4ce1b9f48", confs: 12, minDep: "5", minWith: "20", fee: "2", explorer: "https://etherscan.io/tx/{txid}" },
+  // STORJ
+  { coin: "STORJ", name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0xb64ef51c888972c908cfacf59b47c1afbc0ab8ac", confs: 12, minDep: "5", minWith: "20", fee: "2", explorer: "https://etherscan.io/tx/{txid}" },
+  // BAL
+  { coin: "BAL",   name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0xba100000625a3754423978a60c9317c58a424e3d", confs: 12, minDep: "0.1", minWith: "0.5", fee: "0.05", explorer: "https://etherscan.io/tx/{txid}" },
+  // UMA
+  { coin: "UMA",   name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0x04fa0d235c4abf4bcf4787af4cf447de572ef828", confs: 12, minDep: "0.5", minWith: "2", fee: "0.2", explorer: "https://etherscan.io/tx/{txid}" },
+  // BAND
+  { coin: "BAND",  name: "BandChain",         chain: "BAND",     confs: 1,  minDep: "0.1",     minWith: "1",       fee: "0.1",      explorer: "https://cosmoscan.io/tx/{txid}" },
+  { coin: "BAND",  name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0xba11d00c5f74255f56a5e366f4f77f5a186d7f55", confs: 12, minDep: "0.1", minWith: "1", fee: "0.1", explorer: "https://etherscan.io/tx/{txid}" },
+  // KNC
+  { coin: "KNC",   name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0xdefa4e8a7bcba345f687a2f1456f5edd9ce97202", confs: 12, minDep: "1", minWith: "5", fee: "0.5", explorer: "https://etherscan.io/tx/{txid}" },
+  // NMR
+  { coin: "NMR",   name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0x1776e1f26f98b1a5df9cd347953a26dd3cb46671", confs: 12, minDep: "0.01", minWith: "0.05", fee: "0.005", explorer: "https://etherscan.io/tx/{txid}" },
+  // REN
+  { coin: "REN",   name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0x408e41876cccdc0f92210600ef50372656052a38", confs: 12, minDep: "5", minWith: "20", fee: "2", explorer: "https://etherscan.io/tx/{txid}" },
+  // AUDIO
+  { coin: "AUDIO", name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0x18aaa7115705e8be94bffebde57af9bfc265b998", confs: 12, minDep: "5", minWith: "20", fee: "2", explorer: "https://etherscan.io/tx/{txid}" },
+  { coin: "AUDIO", name: "Solana (SPL)",      chain: "SOL",      contract: "9LzCMqDgTKYz9Drzqnpgee3SGa89up3a247ypMj2xrqM", confs: 1, minDep: "5", minWith: "20", fee: "0.5", explorer: "https://solscan.io/tx/{txid}" },
+  // SKL
+  { coin: "SKL",   name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0x00c83aecc790e8a4453e5dd3b0b4b3680501a7a7", confs: 12, minDep: "50", minWith: "200", fee: "20", explorer: "https://etherscan.io/tx/{txid}" },
+  // CELR
+  { coin: "CELR",  name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0x4f9254c83eb525f9fcf346490bbb3ed28a81c667", confs: 12, minDep: "10", minWith: "50", fee: "5", explorer: "https://etherscan.io/tx/{txid}" },
+  // CTSI
+  { coin: "CTSI",  name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0x491604c0fdf08347dd1fa4ee062a822a5dd06b5d", confs: 12, minDep: "5", minWith: "20", fee: "2", explorer: "https://etherscan.io/tx/{txid}" },
+  // COTI
+  { coin: "COTI",  name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0xddb3422497e61e13543bea06989c0789117555c5", confs: 12, minDep: "5", minWith: "20", fee: "2", explorer: "https://etherscan.io/tx/{txid}" },
+  // DENT
+  { coin: "DENT",  name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0x3597bfd533a99c9aa083587b074434e61eb0a258", confs: 12, minDep: "1000", minWith: "5000", fee: "500", explorer: "https://etherscan.io/tx/{txid}" },
+  // HOT
+  { coin: "HOT",   name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0x6c6ee5e31d828de241282b9606c8e98ea48526e2", confs: 12, minDep: "100", minWith: "500", fee: "50", explorer: "https://etherscan.io/tx/{txid}" },
+  // WIN
+  { coin: "WIN",   name: "TRON (TRC-10)",     chain: "TRX",      confs: 20, minDep: "100",     minWith: "1000",    fee: "10",       explorer: "https://tronscan.org/#/transaction/{txid}" },
+  // FET
+  { coin: "FET",   name: "BNB Chain (BEP-20)",chain: "BNB",      contract: "0x031b41e504677879370e9dbcf937283a8691fa7", confs: 15, minDep: "5", minWith: "20", fee: "1", explorer: "https://bscscan.com/tx/{txid}" },
+  // PERP
+  { coin: "PERP",  name: "Optimism",          chain: "OPTIMISM", contract: "0x9e1028f5f1d5ede59748ffcee5532509976840e0", confs: 10, minDep: "1", minWith: "5", fee: "0.2", explorer: "https://optimistic.etherscan.io/tx/{txid}" },
+  // GALA
+  { coin: "GALA",  name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0xd1d2eb1b1e90b638588728b4130137d262c87cae", confs: 12, minDep: "5", minWith: "20", fee: "2", explorer: "https://etherscan.io/tx/{txid}" },
+  { coin: "GALA",  name: "BNB Chain (BEP-20)",chain: "BNB",      contract: "0x7ddee176f665cd201f93eede625770e2fd911990", confs: 15, minDep: "5", minWith: "20", fee: "1", explorer: "https://bscscan.com/tx/{txid}" },
+  // LSK
+  { coin: "LSK",   name: "Lisk",              chain: "LSK",      confs: 10, minDep: "0.1",     minWith: "1",       fee: "0.1",      explorer: "https://lisk.observer/transactions/{txid}" },
+  // MTL
+  { coin: "MTL",   name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0xf433089366899d83a9f26a773d59ec7ecf30355e", confs: 12, minDep: "1", minWith: "5", fee: "0.5", explorer: "https://etherscan.io/tx/{txid}" },
+  // SXP
+  { coin: "SXP",   name: "BNB Chain (BEP-20)",chain: "BNB",      contract: "0x47bead2563dcbf3bf2c9407fea4dc236faba485a", confs: 15, minDep: "1", minWith: "5", fee: "0.5", explorer: "https://bscscan.com/tx/{txid}" },
+  // FLUX
+  { coin: "FLUX",  name: "Flux",              chain: "FLUX",     confs: 10, minDep: "0.1",     minWith: "1",       fee: "0.05",     explorer: "https://explorer.runonflux.io/tx/{txid}" },
+  // PHA
+  { coin: "PHA",   name: "Ethereum (ERC-20)", chain: "ETH",      contract: "0x6c5ba91642f10282b576d91922ae6448c9d52f4", confs: 12, minDep: "5", minWith: "20", fee: "2", explorer: "https://etherscan.io/tx/{txid}" },
+];
+
+async function seedNetworks() {
+  console.log("\n🌐 Seeding coin networks...");
+
+  const allCoins = await db.select({ id: coinsTable.id, symbol: coinsTable.symbol }).from(coinsTable);
+  const bySymbol = Object.fromEntries(allCoins.map(c => [c.symbol, c.id]));
+
+  const rows: typeof networksTable.$inferInsert[] = [];
+  for (const n of NETWORKS) {
+    const coinId = bySymbol[n.coin];
+    if (!coinId) continue;
+    rows.push({
+      coinId,
+      name:             n.name,
+      chain:            n.chain,
+      contractAddress:  n.contract ?? null,
+      minDeposit:       n.minDep ?? "0",
+      minWithdraw:      n.minWith ?? "0",
+      withdrawFee:      n.fee ?? "0",
+      withdrawFeePercent: "0",
+      withdrawFeeMin:   "0",
+      confirmations:    n.confs ?? 12,
+      depositEnabled:   true,
+      withdrawEnabled:  true,
+      memoRequired:     ["XRP","XLM","ATOM","HBAR","IOTA"].includes(n.chain),
+      status:           "active",
+      providerType:     "custom",
+      explorerUrl:      n.explorer ?? null,
+      nodeStatus:       "unknown",
+      autoSweepEnabled: false,
+    });
+  }
+
+  // Upsert by (coin_id, chain) — skip duplicates
+  for (const row of rows) {
+    await db
+      .insert(networksTable)
+      .values(row)
+      .onConflictDoNothing();
+  }
+
+  console.log(`   ✅ ${rows.length} networks seeded across ${new Set(NETWORKS.map(n => n.coin)).size} coins.`);
+}
+
 async function main() {
   console.log("🚀 Starting seed...");
   try {
     await seedCoins();
+    await seedNetworks();
     await seedPairs();
     console.log("\n✅ Seed complete!\n");
   } finally {

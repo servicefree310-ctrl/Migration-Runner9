@@ -48,7 +48,29 @@ async function fetchTickers(coinSymbols: string[]): Promise<Map<string, { price:
   const out = new Map<string, { price: number; change: number; volume: number }>();
   if (coinSymbols.length === 0) return out;
 
-  // Primary: CoinGecko (works globally, free, no key)
+  // Primary: Binance 24hr ticker — real-time, no API key required, used as index price
+  try {
+    const binSyms = coinSymbols.map(s => `${s.toUpperCase()}USDT`);
+    // Binance allows max 100 symbols per request — batch into chunks of 100
+    const chunks: string[][] = [];
+    for (let i = 0; i < binSyms.length; i += 100) chunks.push(binSyms.slice(i, i + 100));
+    const results = await Promise.all(chunks.map(async chunk => {
+      const url = `https://api.binance.com/api/v3/ticker/24hr?symbols=${encodeURIComponent(JSON.stringify(chunk))}`;
+      const r = await fetch(url, { signal: AbortSignal.timeout(8000) });
+      if (!r.ok) return [];
+      return r.json() as Promise<any[]>;
+    }));
+    for (const data of results) {
+      for (const t of data) {
+        const sym = String(t.symbol ?? "").replace(/USDT$/, "");
+        if (!sym) continue;
+        out.set(sym, { price: Number(t.lastPrice), change: Number(t.priceChangePercent), volume: Number(t.quoteVolume) });
+      }
+    }
+    if (out.size > 0) return out;
+  } catch (e: any) { logger.warn({ err: e?.message }, "binance primary fetch failed"); }
+
+  // Fallback: CoinGecko (free, no key — slightly slower, ~60s cache)
   try {
     const lc = coinSymbols.map(s => s.toLowerCase()).join(",");
     const url = `https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&symbols=${encodeURIComponent(lc)}&per_page=250`;
@@ -64,23 +86,8 @@ async function fetchTickers(coinSymbols: string[]): Promise<Map<string, { price:
           volume: Number(t.total_volume ?? 0),
         });
       }
-      if (out.size > 0) return out;
     }
-  } catch (e: any) { logger.warn({ err: e?.message }, "coingecko fetch failed"); }
-
-  // Fallback: Binance (geo-restricted in some regions)
-  try {
-    const binSyms = coinSymbols.map(s => s.toUpperCase() + "USDT");
-    const url = `https://api.binance.com/api/v3/ticker/24hr?symbols=${encodeURIComponent(JSON.stringify(binSyms))}`;
-    const r = await fetch(url, { signal: AbortSignal.timeout(8000) });
-    if (r.ok) {
-      const data = await r.json() as any[];
-      for (const t of data) {
-        const sym = String(t.symbol).replace(/USDT$/, "");
-        out.set(sym, { price: Number(t.lastPrice), change: Number(t.priceChangePercent), volume: Number(t.quoteVolume) });
-      }
-    }
-  } catch (e: any) { logger.warn({ err: e?.message }, "binance fallback failed"); }
+  } catch (e: any) { logger.warn({ err: e?.message }, "coingecko fallback failed"); }
 
   return out;
 }
